@@ -56,6 +56,15 @@ DRILL_NAMESPACE=drill-preview python3 -m gunicorn \
   - 属于当前轮演练（未发生重置）。
   因此，离线前发起、恢复后才返回的空列表不可信，不能据此结束清退。
 - ConfigMap 与作业**都确认清空**后才删除命名空间。
+- 命名空间删除瞬间，会把当时采用的可信空列表**固化为清退依据**（请求编号、
+  请求开始/回包时间、generation 窗口、可信判定），随状态接口返回并在页面
+  「清退依据」面板展示，刷新页面后仍可核对，**一直保留到重置演练**。
+- **清退完成（`Deleted`）后结论冻结**：
+  - 再切换扩展接口在线/离线，页面照实显示接口状态，接口离线时列举仍返回 503，
+    但作业一栏始终保持「已确认清空」，阻塞原因为空，不会回退成「无法核验」；
+  - 之后到达的列举回包（无论可信与否，含清退结束后才回包的延迟列举）只更新
+    「最近一次作业列举」的可信判定，**不改变已确认清空结论，也不替换清退依据**；
+  - 只有重置演练会清空依据，并回到只反映新一轮演练的初始状态。
 
 ## 接口
 
@@ -63,7 +72,7 @@ DRILL_NAMESPACE=drill-preview python3 -m gunicorn \
 | --- | --- | --- |
 | GET | `/` | 演练页面 |
 | GET | `/healthz` | 健康检查 |
-| GET | `/api/state` | 完整状态：资源、阻塞原因、最新列举观测、事件 |
+| GET | `/api/state` | 完整状态：资源、阻塞原因、最新列举观测、固化清退依据、事件 |
 | POST | `/api/teardown` | 开始清退 |
 | POST | `/api/reset` | 重置演练 |
 | POST | `/api/extension` | `{"online": bool}` 切换扩展接口 |
@@ -75,10 +84,10 @@ DRILL_NAMESPACE=drill-preview python3 -m gunicorn \
 ## 测试
 
 ```bash
-# 单元 + HTTP 集成测试（17 项，无需额外依赖）
+# 单元 + HTTP 集成测试（21 项，无需额外依赖）
 python3 -m unittest discover -s tests -v
 
-# 对着已启动的服务跑端到端演练（含离线、迟到空列表、卷清理）
+# 对着已启动的服务跑端到端演练（含离线、迟到空列表、清退后离线/迟到回包、重置）
 python3 scripts/smoke_drill.py http://127.0.0.1:8080
 
 # 页面级演练（Node 20+，需先在 tests/ 内 npm install jsdom）

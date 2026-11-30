@@ -227,6 +227,105 @@ def run() -> None:
     code, body = call("POST", "/api/resources", {"kind": "Job", "name": "after-delete"})
     check("已删除的命名空间拒绝新建资源", code == 403)
 
+    # ---- 场景 5：清退完成后切离线，确认结论与清退依据保持不变 ----------
+    evidence_id = state["jobs_confirmation"]["evidence"]["id"]
+    check(
+        "删除时固化的清退依据含请求编号/起止时间/generation",
+        bool(evidence_id)
+        and state["jobs_confirmation"]["evidence"].get("started_at")
+        and state["jobs_confirmation"]["evidence"].get("completed_at")
+        and "start_generation" in state["jobs_confirmation"]["evidence"]
+        and "end_generation" in state["jobs_confirmation"]["evidence"],
+        evidence_id,
+    )
+
+    code, state = call("POST", "/api/extension", {"online": False})
+    check(
+        "完成后切离线：作业一栏仍为已确认清空（frozen）",
+        code == 200
+        and state["extension"]["online"] is False
+        and state["jobs_confirmation"]["confirmed"] is True
+        and state["jobs_confirmation"]["frozen"] is True
+        and state["jobs_confirmation"]["freshness"] == "frozen",
+        f"freshness={state['jobs_confirmation']['freshness']}",
+    )
+    check(
+        "完成后切离线：无阻塞原因且清退依据原样保留",
+        state["namespace"]["phase"] == "Deleted"
+        and not state["blocking_reasons"]
+        and state["jobs_confirmation"]["evidence"]["id"] == evidence_id,
+    )
+    check(
+        "离线时列举仍返回 503（接口状态照实反映）",
+        call("POST", "/api/jobs/list", {"delay_ms": 0})[0] == 503,
+    )
+
+    # ---- 场景 6：清退完成后的迟到回包（不可信）不改变结论 --------------
+    late_after_done: dict = {}
+    late_done = threading.Event()
+
+    def late_after_deleted() -> None:
+        late_after_done["result"] = call("POST", "/api/jobs/list", {"delay_ms": 3000})
+        late_done.set()
+
+    call("POST", "/api/extension", {"online": True})
+    thread = threading.Thread(target=late_after_deleted)
+    thread.start()
+    time.sleep(0.4)
+    call("POST", "/api/extension", {"online": False})
+    time.sleep(0.3)
+    call("POST", "/api/extension", {"online": True})
+    thread.join(timeout=15)
+    check("清退后的延迟列举已回包", late_done.is_set())
+    late_code, late_body = late_after_done.get("result", (0, {}))
+    late_obs = late_body.get("observation", {})
+    check(
+        "清退后的迟到回包被判定为不可信",
+        late_code == 200 and late_obs.get("trusted") is False,
+        "；".join(late_obs.get("stale_reasons", [])),
+    )
+
+    code, state = call("GET", "/api/state")
+    check(
+        "最近一次列举照实显示不可信判定",
+        state["last_observation"]["id"] == late_obs.get("id")
+        and state["last_observation"]["trusted"] is False,
+    )
+    check(
+        "清退依据仍为删除时的可信空列表，未被迟到回包替换",
+        state["namespace"]["phase"] == "Deleted"
+        and state["jobs_confirmation"]["confirmed"] is True
+        and state["jobs_confirmation"]["evidence"]["id"] == evidence_id,
+    )
+
+    # Even a fresh trusted list after completion cannot replace the basis.
+    code, body = call("POST", "/api/jobs/list", {"delay_ms": 0})
+    check(
+        "清退后接口在线时仍可列举且回包可信",
+        code == 200 and body["observation"]["trusted"] is True,
+    )
+    code, state = call("GET", "/api/state")
+    check(
+        "清退后的可信回包同样不替换清退依据",
+        state["jobs_confirmation"]["evidence"]["id"] == evidence_id
+        and state["jobs_confirmation"]["frozen"] is True,
+    )
+
+    # ---- 场景 7：重置后只显示新一轮状态 --------------------------------
+    code, state = call("POST", "/api/reset")
+    check(
+        "重置后回到新一轮：Active、资源复原、依据与观测清空",
+        code == 200
+        and state["namespace"]["phase"] == "Active"
+        and state["counts"]["configmaps"] == 1
+        and state["counts"]["jobs"] == 2
+        and state["extension"]["online"] is True
+        and state["jobs_confirmation"]["evidence"] is None
+        and state["jobs_confirmation"]["confirmed"] is False
+        and state["last_observation"] is None,
+        f"phase={state['namespace']['phase']}",
+    )
+
     print()
     if failures:
         print(f"共 {len(failures)} 项未通过：")

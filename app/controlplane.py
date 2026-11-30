@@ -17,6 +17,13 @@ plane generation did not change.  This is what makes a delayed, in-flight
 empty list untrusted when the interface flips offline (or any other state
 changes) while the request is pending.
 
+The trusted empty list that justifies the deletion is frozen as immutable
+teardown evidence (request id, start/completion timestamps, generation window).
+Once the namespace is Deleted, taking the extension API offline or receiving
+late list responses can neither invalidate the confirmation nor replace that
+evidence; only a drill reset clears it.  Late responses are still recorded as
+the latest observation so the page reports their verdict truthfully.
+
 All state is guarded by an RLock.  Simulated network delay happens outside the
 lock so the drill page can keep toggling the interface and reporting volume
 cleanup while a list request is still pending.
@@ -221,10 +228,17 @@ class DrillControlPlane:
 
     def _jobs_confirmed_locked(self) -> bool:
         confirmation = self.jobs_confirmation
+        if not confirmation or confirmation["drill_id"] != self.drill_id:
+            return False
+        # Once the namespace has been deleted the trusted empty list is frozen
+        # evidence for the rest of the drill: taking the extension API offline
+        # (which bumps the generation) or receiving late list responses can
+        # neither re-open nor replace the confirmation.  It is only cleared by
+        # a reset, which rotates the drill_id.
+        if self.namespace["phase"] == "Deleted":
+            return True
         return bool(
-            confirmation
-            and confirmation["drill_id"] == self.drill_id
-            and confirmation["generation"] == self.generation
+            confirmation["generation"] == self.generation
             and self.extension_online
             and not self.jobs
         )
@@ -286,23 +300,39 @@ class DrillControlPlane:
     def _confirmation_view_locked(self) -> dict:
         confirmation = self.jobs_confirmation
         confirmed = self._jobs_confirmed_locked()
+        phase = self.namespace["phase"]
+        frozen = bool(
+            confirmation
+            and confirmation["drill_id"] == self.drill_id
+            and phase == "Deleted"
+        )
         freshness = "none"
         if confirmation:
             if confirmation["drill_id"] != self.drill_id:
                 freshness = "drill_changed"
+            elif frozen:
+                # The drill is complete: the recorded list stays the immutable
+                # basis for the deletion even if the interface flaps afterwards.
+                freshness = "frozen"
             elif confirmation["generation"] != self.generation:
                 freshness = "stale"
             elif not self.extension_online:
                 freshness = "api_offline"
             else:
                 freshness = "valid"
+        evidence = confirmation.get("evidence") if confirmation else None
         return {
             "confirmed": confirmed,
+            "frozen": frozen,
             "freshness": freshness,
             "confirmed_at": confirmation["confirmed_at"] if confirmation else None,
             "generation": confirmation["generation"] if confirmation else None,
             "current_generation": self.generation,
             "observation_id": confirmation["observation_id"] if confirmation else None,
+            # Full snapshot of the trusted empty list that justified the
+            # deletion; kept until reset so it survives page refreshes and any
+            # later (possibly untrusted) list responses.
+            "evidence": deepcopy(evidence) if evidence else None,
         }
 
     def _blocking_reasons_locked(self) -> list[dict]:
@@ -577,12 +607,26 @@ class DrillControlPlane:
                     "generation": self.generation,
                     "confirmed_at": observation["completed_at"],
                     "observation_id": observation_id,
+                    # Keep the whole trusted empty list (request id, start/end
+                    # timestamps, generation window) as the deletion evidence.
+                    "evidence": deepcopy(observation),
                 }
                 self._event_locked(
                     actor,
                     "jobs.confirmed.empty",
                     "可信空列表：已登记作业清空确认",
                     level="success",
+                )
+            if self.namespace["phase"] == "Deleted":
+                # Teardown is already complete.  The response is still recorded
+                # as the latest observation (the page must show its verdict
+                # truthfully), but it can neither create nor replace the frozen
+                # confirmation that justified the deletion.
+                self._event_locked(
+                    actor,
+                    "jobs.list.after_deleted",
+                    "清退已完成：后续列举回包不改变已确认清空结论，清退依据继续保留",
+                    level="info",
                 )
             self.last_observation = observation
             self._event_locked(

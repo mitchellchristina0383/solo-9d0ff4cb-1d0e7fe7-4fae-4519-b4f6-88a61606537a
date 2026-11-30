@@ -125,11 +125,12 @@ code, .mono { font-family: var(--mono); font-size: .92em; }
 .blockers { grid-column: span 4; }
 .resources { grid-column: span 8; }
 .observations { grid-column: span 4; }
+.evidence { grid-column: span 12; }
 .admission { grid-column: span 6; }
 .log { grid-column: span 6; }
 
 @media (max-width: 1080px) {
-  .controls, .gate, .blockers, .resources, .observations, .admission, .log {
+  .controls, .gate, .blockers, .resources, .observations, .evidence, .admission, .log {
     grid-column: span 12;
   }
 }
@@ -325,6 +326,33 @@ select:focus, input:focus, button:focus-visible {
 .badge-untrusted { color: var(--danger); border-color: rgba(240, 97, 109, .4); background: rgba(240, 97, 109, .08); }
 .badge-none { color: var(--muted); }
 .stale-reasons { margin: 0; padding-left: 18px; color: #ffb6bd; }
+
+.evidence .observation-body { display: grid; gap: 7px; }
+.evidence .observation-body .row {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 11px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, .02);
+}
+@media (min-width: 900px) {
+  .evidence .observation-body {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .evidence .observation-body .evidence-note { grid-column: 1 / -1; }
+}
+.evidence .observation-body b { color: #d7e4f5; font-weight: 600; }
+.evidence-note {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+  border-left: 3px solid var(--accent);
+  padding: 6px 10px;
+  background: rgba(77, 163, 255, .06);
+  border-radius: 0 8px 8px 0;
+}
 
 .admission-form { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; }
 .admission-form label { display: grid; gap: 5px; font-size: 12px; color: var(--muted); }

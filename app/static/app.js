@@ -27,6 +27,8 @@ const ui = {
   cmList: $("#cm-list"),
   jobList: $("#job-list"),
   lastObservation: $("#last-observation"),
+  evidencePanel: $("#evidence-panel"),
+  evidenceBody: $("#evidence-body"),
   admissionForm: $("#admission-form"),
   admissionResult: $("#admission-result"),
   eventLog: $("#event-log"),
@@ -42,6 +44,7 @@ const PHASE_LABELS = {
 const FRESHNESS_LABELS = {
   none: "尚无确认",
   valid: "确认有效",
+  frozen: "已确认清空（清退依据已固化）",
   stale: "确认已失效（状态已变化）",
   api_offline: "确认已失效（接口离线）",
   drill_changed: "确认已失效（演练已重置）",
@@ -107,6 +110,7 @@ function render(snapshot) {
   renderBlockers(snapshot);
   renderResources(snapshot);
   renderObservation(snapshot);
+  renderEvidence(snapshot);
   renderEvents(snapshot.events);
   renderControls(snapshot);
 }
@@ -145,12 +149,15 @@ function renderGate(snapshot) {
   const cmTotal = snapshot.counts.configmaps;
   setGateRow(ui.gateConfigmaps, cmTotal === 0 ? "ok" : "bad", `${cmTotal} 个剩余`);
 
-  if (!snapshot.extension.online) {
+  if (phase === "Deleted" || confirmation.confirmed) {
+    // Once the trusted empty list has confirmed the teardown the conclusion is
+    // frozen: taking the extension API offline afterwards must not turn this
+    // gate back into "无法核验".
+    setGateRow(ui.gateJobs, "ok", "已确认清空");
+  } else if (!snapshot.extension.online) {
     setGateRow(ui.gateJobs, "wait", "接口离线，无法核验");
   } else if (snapshot.counts.jobs > 0) {
     setGateRow(ui.gateJobs, "bad", `${snapshot.counts.jobs} 个剩余`);
-  } else if (confirmation.confirmed) {
-    setGateRow(ui.gateJobs, "ok", "可信空列表");
   } else {
     setGateRow(ui.gateJobs, "wait", FRESHNESS_LABELS[confirmation.freshness] || "未确认");
   }
@@ -240,7 +247,7 @@ function renderResources(snapshot) {
     ui.jobList.appendChild(
       emptyHint(
         snapshot.jobs_confirmation.confirmed
-          ? "作业已清空（已由可信回包确认）"
+          ? "作业已清空（可信空列表已确认，清退依据保留至重置）"
           : "作业已清空（尚未重新列举确认）"
       )
     );
@@ -323,6 +330,7 @@ function renderObservation(snapshot) {
     return;
   }
   const rows = [
+    ["请求编号", obs.id],
     ["请求", `延迟 ${obs.delay_ms} ms · ${fmtTime(obs.started_at)}`],
     ["回包", `${obs.item_count} 项 · ${fmtTime(obs.completed_at)}`],
     ["generation", `${obs.start_generation} → ${obs.end_generation}`],
@@ -359,6 +367,59 @@ function renderObservation(snapshot) {
   }
 }
 
+function renderEvidence(snapshot) {
+  if (!ui.evidenceBody) return;
+  const evidence = snapshot.jobs_confirmation && snapshot.jobs_confirmation.evidence;
+  const phase = snapshot.namespace.phase;
+  ui.evidenceBody.textContent = "";
+
+  if (!evidence) {
+    const p = document.createElement("p");
+    p.className = "empty-hint";
+    p.textContent =
+      phase === "Deleted"
+        ? "清退已完成，但未找到删除时固化的可信空列表记录。"
+        : "尚无清退依据：命名空间删除时会固化当时采用的可信空列表（请求编号、起止时间、generation），并保留到重置。";
+    ui.evidenceBody.appendChild(p);
+    return;
+  }
+
+  const rows = [
+    ["请求编号", evidence.id],
+    ["请求开始", fmtFullTime(evidence.started_at)],
+    ["回包时间", fmtFullTime(evidence.completed_at)],
+    ["generation", `${evidence.start_generation} → ${evidence.end_generation}`],
+    ["回包条目", `${evidence.item_count} 项（空列表）`],
+    ["判定", evidence.trusted ? "可信" : "不可信"],
+  ];
+  for (const [label, value] of rows) {
+    const row = document.createElement("div");
+    row.className = "row";
+    const b = document.createElement("b");
+    b.textContent = label;
+    let valueEl;
+    if (label === "判定") {
+      valueEl = document.createElement("span");
+      valueEl.className = "badge " + (evidence.trusted ? "badge-trusted" : "badge-untrusted");
+      valueEl.textContent = value;
+    } else {
+      valueEl = document.createElement("span");
+      valueEl.className = "mono";
+      valueEl.textContent = value;
+    }
+    row.append(b, valueEl);
+    ui.evidenceBody.appendChild(row);
+  }
+
+  const note = document.createElement("p");
+  note.className = "evidence-note";
+  note.textContent =
+    phase === "Deleted"
+      ? "清退已完成：该可信空列表是删除命名空间时采用的清退依据，后续任何回包（可信与否）都不会替换它，刷新页面或接口离线后仍可核对；重置演练后清空。"
+      : "该可信空列表已登记为当前轮清退依据；命名空间删除后将继续保留到重置。";
+  ui.evidenceBody.appendChild(note);
+}
+
 function renderEvents(events) {
   ui.eventLog.textContent = "";
   for (const ev of [...events].reverse()) {
@@ -381,6 +442,13 @@ function fmtTime(iso) {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
   return d.toLocaleTimeString("zh-CN", { hour12: false });
+}
+
+function fmtFullTime(iso) {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString("zh-CN", { hour12: false });
 }
 
 function renderControls(snapshot) {

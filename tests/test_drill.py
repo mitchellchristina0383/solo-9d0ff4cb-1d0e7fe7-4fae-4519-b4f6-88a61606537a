@@ -204,6 +204,103 @@ class ControlPlaneTests(unittest.TestCase):
             self.plane.attempt_namespace_delete()
         self.assertEqual(ctx.exception.reason, "AlreadyDeleted")
 
+    # -- frozen confirmation after deletion --------------------------------
+    def test_confirmation_stays_frozen_when_extension_goes_offline_after_delete(self) -> None:
+        self.plane.start_teardown()
+        self.plane.report_volume_cleanup("load-test-batch")
+        self.plane.list_jobs()
+        state = self.plane.state()
+        self.assertEqual(state["namespace"]["phase"], "Deleted")
+        evidence = state["jobs_confirmation"]["evidence"]
+        self.assertIsNotNone(evidence)
+        self.assertTrue(evidence["trusted"])
+        self.assertEqual(evidence["item_count"], 0)
+
+        # The interface flapping offline after completion must not reopen the
+        # question: the jobs gate stays confirmed and the evidence survives.
+        state = self.plane.set_extension_online(False)
+        self.assertEqual(state["namespace"]["phase"], "Deleted")
+        self.assertTrue(state["jobs_confirmation"]["confirmed"])
+        self.assertTrue(state["jobs_confirmation"]["frozen"])
+        self.assertEqual(
+            state["jobs_confirmation"]["freshness"], "frozen"
+        )
+        self.assertFalse(state["extension"]["online"])
+        self.assertEqual(state["blocking_reasons"], [])
+        self.assertEqual(
+            state["jobs_confirmation"]["evidence"]["id"], evidence["id"]
+        )
+
+    def test_late_list_after_completion_keeps_frozen_evidence(self) -> None:
+        self.plane.start_teardown()
+        self.plane.report_volume_cleanup("load-test-batch")
+        self.plane.list_jobs()
+        self.assertEqual(self.plane.state()["namespace"]["phase"], "Deleted")
+        frozen = self.plane.state()["jobs_confirmation"]["evidence"]
+        frozen_id = frozen["id"]
+        frozen_generation = frozen["start_generation"]
+
+        # A list started before an offline flap and returning late (untrusted)
+        # after the teardown completed must not replace or invalidate anything.
+        result: dict = {}
+
+        def worker() -> None:
+            result["value"] = self.plane.list_jobs(delay_ms=300)
+
+        thread = threading.Thread(target=worker)
+        thread.start()
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline and not self._has_active_list():
+            time.sleep(0.01)
+        self.plane.set_extension_online(False)
+        self.plane.set_extension_online(True)
+        thread.join(timeout=5)
+
+        payload = result["value"]
+        self.assertFalse(payload["observation"]["trusted"])
+        # The new observation is shown truthfully as the latest one ...
+        state = self.plane.state()
+        self.assertEqual(
+            state["last_observation"]["id"], payload["observation"]["id"]
+        )
+        self.assertFalse(state["last_observation"]["trusted"])
+        # ... while the deletion evidence remains the original trusted list.
+        self.assertEqual(state["namespace"]["phase"], "Deleted")
+        self.assertTrue(state["jobs_confirmation"]["confirmed"])
+        self.assertEqual(state["jobs_confirmation"]["evidence"]["id"], frozen_id)
+        self.assertEqual(
+            state["jobs_confirmation"]["evidence"]["start_generation"],
+            frozen_generation,
+        )
+
+        # Even a fresh trusted list after completion cannot swap the basis.
+        trusted_late = self.plane.list_jobs()
+        self.assertTrue(trusted_late["observation"]["trusted"])
+        state = self.plane.state()
+        self.assertEqual(
+            state["jobs_confirmation"]["evidence"]["id"], frozen_id
+        )
+        self.assertTrue(state["jobs_confirmation"]["frozen"])
+
+    def test_reset_clears_frozen_evidence_and_shows_new_round_only(self) -> None:
+        self.plane.start_teardown()
+        self.plane.report_volume_cleanup("load-test-batch")
+        self.plane.list_jobs()
+        self.assertEqual(self.plane.state()["namespace"]["phase"], "Deleted")
+        self.assertIsNotNone(
+            self.plane.state()["jobs_confirmation"]["evidence"]
+        )
+
+        state = self.plane.reset()
+        self.assertEqual(state["namespace"]["phase"], "Active")
+        self.assertFalse(state["jobs_confirmation"]["confirmed"])
+        self.assertIsNone(state["jobs_confirmation"]["evidence"])
+        self.assertEqual(state["jobs_confirmation"]["freshness"], "none")
+        self.assertIsNone(state["last_observation"])
+        self.assertTrue(state["extension"]["online"])
+        self.assertEqual(state["counts"]["jobs"], 2)
+        self.assertEqual(state["counts"]["configmaps"], 1)
+
     # -- concurrency ------------------------------------------------------
     def test_actions_during_delayed_list_are_not_blocked(self) -> None:
         self.plane.start_teardown()
@@ -303,6 +400,62 @@ class HttpApiTests(unittest.TestCase):
         state = self.client.get("/api/state").get_json()
         self.assertNotEqual(state["namespace"]["phase"], "Deleted")
         self.assertFalse(state["jobs_confirmation"]["confirmed"])
+
+    def test_evidence_survives_offline_and_late_response_after_deletion(self) -> None:
+        self.client.post("/api/teardown")
+        self.client.post("/api/jobs/load-test-batch/volume-cleanup")
+        listed = self.client.post("/api/jobs/list", json={"delay_ms": 0}).get_json()
+        self.assertTrue(listed["observation"]["trusted"])
+        evidence_id = listed["observation"]["id"]
+
+        state = self.client.get("/api/state").get_json()
+        self.assertEqual(state["namespace"]["phase"], "Deleted")
+        self.assertEqual(
+            state["jobs_confirmation"]["evidence"]["id"], evidence_id
+        )
+        for key in ("started_at", "completed_at", "start_generation", "end_generation"):
+            self.assertIn(key, state["jobs_confirmation"]["evidence"])
+
+        # Interface offline after completion: confirmation stays frozen.
+        state = self.client.post("/api/extension", json={"online": False}).get_json()
+        self.assertFalse(state["extension"]["online"])
+        self.assertTrue(state["jobs_confirmation"]["confirmed"])
+        self.assertTrue(state["jobs_confirmation"]["frozen"])
+        self.assertEqual(state["blocking_reasons"], [])
+        self.assertEqual(
+            state["jobs_confirmation"]["evidence"]["id"], evidence_id
+        )
+
+        # A late, untrusted response after completion does not replace evidence.
+        result: dict = {}
+
+        def lister() -> None:
+            result["res"] = self.client.post(
+                "/api/jobs/list", json={"delay_ms": 300}
+            )
+
+        self.client.post("/api/extension", json={"online": True})
+        thread = threading.Thread(target=lister)
+        thread.start()
+        time.sleep(0.1)
+        self.client.post("/api/extension", json={"online": False})
+        self.client.post("/api/extension", json={"online": True})
+        thread.join(timeout=5)
+        self.assertFalse(result["res"].get_json()["observation"]["trusted"])
+
+        state = self.client.get("/api/state").get_json()
+        self.assertEqual(state["namespace"]["phase"], "Deleted")
+        self.assertTrue(state["jobs_confirmation"]["confirmed"])
+        self.assertEqual(
+            state["jobs_confirmation"]["evidence"]["id"], evidence_id
+        )
+        self.assertFalse(state["last_observation"]["trusted"])
+
+        # Reset wipes the evidence and restores a fresh-round view only.
+        state = self.client.post("/api/reset").get_json()
+        self.assertIsNone(state["jobs_confirmation"]["evidence"])
+        self.assertIsNone(state["last_observation"])
+        self.assertEqual(state["namespace"]["phase"], "Active")
 
 
 if __name__ == "__main__":

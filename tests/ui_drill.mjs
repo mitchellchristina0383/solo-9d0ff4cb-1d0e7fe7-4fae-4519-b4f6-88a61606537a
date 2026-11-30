@@ -141,6 +141,126 @@ check("闸门显示 ConfigMap 已清空", $("#gate-configmaps").classList.contai
 check("闸门显示作业已清空", $("#gate-jobs").classList.contains("ok"), text("#gate-jobs"));
 check("事件日志包含命名空间删除", text("#event-log").includes("已删除"));
 
+// 清退依据面板：删除时采用的可信空列表（请求编号、起止时间、generation）。
+const evidenceText = text("#evidence-body");
+check(
+  "清退依据展示请求编号/起止时间/generation",
+  evidenceText.includes("请求编号") &&
+    evidenceText.includes("请求开始") &&
+    evidenceText.includes("回包时间") &&
+    evidenceText.includes("generation") &&
+    evidenceText.includes("可信"),
+  evidenceText.replace(/\s+/g, " ")
+);
+const evidenceId = $("#evidence-body .mono")?.textContent || "";
+check("清退依据记录了非空请求编号", Boolean(evidenceId), evidenceId);
+
+// 完成后把扩展接口切离线：作业闸门必须保持“已确认清空”，依据保留。
+click("#extension-toggle");
+await sleep(500);
+check("完成后接口状态照实显示离线", text("#extension-text").includes("离线"), text("#extension-text"));
+check(
+  "完成后切离线，作业闸门仍为已确认清空",
+  $("#gate-jobs").classList.contains("ok") && text("#gate-jobs").includes("已确认清空"),
+  text("#gate-jobs")
+);
+check("完成后切离线无阻塞原因", text("#blocker-list").includes("清退完成"), text("#blocker-list"));
+check(
+  "刷新依据在离线后仍保留同一请求编号",
+  text("#evidence-body").includes(evidenceId),
+  evidenceId
+);
+
+// 离线时列举应失败（503），页面照实提示。
+click("#list-jobs");
+await sleep(600);
+check("离线时列举失败并提示", $("#pending-lists").textContent.includes("列举失败"), $("#pending-lists").textContent);
+check("最近一次列举仍显示上一条可信判定", text("#last-observation").includes("可信"), text("#last-observation"));
+
+// 恢复在线后发起一次会被打断的延迟列举：迟到回包不可信，但结论与依据不变。
+click("#extension-toggle");
+await sleep(500);
+check("接口恢复在线后状态照实显示在线", text("#extension-text").includes("在线"), text("#extension-text"));
+$("#list-delay").value = "4000";
+click("#list-jobs");
+await sleep(400);
+click("#extension-toggle");
+await sleep(400);
+click("#extension-toggle");
+await sleep(4600);
+check(
+  "清退后的迟到回包标记为不可信",
+  text("#last-observation").includes("不可信"),
+  text("#last-observation").replace(/\s+/g, " ")
+);
+check(
+  "迟到回包后命名空间仍显示已删除",
+  text("#namespace-state").includes("已删除"),
+  text("#namespace-state")
+);
+check(
+  "作业闸门保持已确认清空，未回退为无法核验",
+  $("#gate-jobs").classList.contains("ok") && text("#gate-jobs").includes("已确认清空"),
+  text("#gate-jobs")
+);
+check(
+  "清退依据未被迟到回包替换",
+  text("#evidence-body").includes(evidenceId),
+  evidenceId
+);
+
+// 再做一次即时可信列举：接口切换/列举照常可用，依据仍不替换。
+$("#list-delay").value = "0";
+click("#list-jobs");
+await sleep(600);
+check("清退后即时列举照常完成", text("#last-observation").includes("可信"), text("#last-observation"));
+check("清退依据保持原请求编号", text("#evidence-body").includes(evidenceId), evidenceId);
+
+// 模拟值班员刷新网页：重新加载页面与脚本后，依据仍可核对。
+const dom2 = new JSDOM(pageHtml, {
+  url: BASE + "/",
+  runScripts: "dangerously",
+  pretendToBeVisual: true,
+  beforeParse(window) {
+    window.fetch = (url, opts) => fetch(new URL(url, BASE), opts);
+    window.Element.prototype.scrollIntoView = () => {};
+  },
+});
+dom2.window.eval(appJs);
+await sleep(500);
+const text2 = (selector) =>
+  (dom2.window.document.querySelector(selector)?.textContent || "").trim();
+check("刷新后仍显示已删除", text2("#phase-text") === "已删除", text2("#phase-text"));
+check(
+  "刷新后清退依据仍可核对且请求编号一致",
+  text2("#evidence-body").includes(evidenceId) && text2("#evidence-body").includes("generation"),
+  text2("#evidence-body").replace(/\s+/g, " ")
+);
+check(
+  "刷新后作业闸门保持已确认清空",
+  text2("#gate-jobs").includes("已确认清空"),
+  text2("#gate-jobs")
+);
+check(
+  "刷新后最近一次列举照实显示可信判定",
+  text2("#last-observation").includes("可信"),
+  text2("#last-observation")
+);
+dom2.window.close();
+
+// 重置后只显示新一轮状态。
+click("#reset-drill");
+await sleep(500);
+check("重置后阶段为运行中", text("#phase-text") === "运行中", text("#phase-text"));
+check("重置后剩余资源恢复为 3 个", text("#resource-total") === "3 个剩余", text("#resource-total"));
+check(
+  "重置后清退依据清空",
+  text("#evidence-body").includes("尚无清退依据"),
+  text("#evidence-body")
+);
+check("重置后最近列举面板回到尚未列举", text("#last-observation").includes("尚未列举"), text("#last-observation"));
+check("重置后扩展接口在线", text("#extension-text").includes("在线"), text("#extension-text"));
+
 window.close();
 console.log();
 if (failures.length) {
