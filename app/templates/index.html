@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>预发命名空间清退演练 · {{ namespace }}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">⎈</span>
+      <div>
+        <h1>预发命名空间清退演练</h1>
+        <p class="subtitle">
+          命名空间 <code>{{ namespace }}</code>
+          <span class="dot-sep">·</span>
+          <span id="drill-id" class="mono muted">演练 —</span>
+        </p>
+      </div>
+    </div>
+    <div class="status-strip">
+      <div class="pill" id="phase-pill" data-phase="Active">
+        <span class="pill-dot" aria-hidden="true"></span>
+        <span id="phase-text">加载中</span>
+      </div>
+      <button type="button" id="extension-toggle" class="pill pill-toggle" aria-pressed="true">
+        <span class="pill-dot" aria-hidden="true"></span>
+        <span id="extension-text">扩展接口 —</span>
+      </button>
+      <span id="connection-state" class="conn conn-ok" role="status">已连接</span>
+    </div>
+  </header>
+
+  <main class="layout">
+    <section class="panel controls" aria-labelledby="controls-title">
+      <h2 id="controls-title">清退控制台</h2>
+      <div class="control-row">
+        <button type="button" id="start-teardown" class="btn btn-danger">开始清退</button>
+        <button type="button" id="reset-drill" class="btn btn-ghost">重置演练</button>
+      </div>
+      <div class="control-row list-row">
+        <label for="list-delay">列举延迟</label>
+        <select id="list-delay">
+          <option value="0">即时</option>
+          <option value="1500">1.5 秒</option>
+          <option value="4000" selected>4 秒</option>
+          <option value="8000">8 秒</option>
+        </select>
+        <button type="button" id="list-jobs" class="btn">列举作业</button>
+      </div>
+      <p class="hint">
+        列举回包延迟期间，仍可切换扩展接口在线状态、报告卷清理完成。
+      </p>
+      <div id="pending-lists" class="pending-lists" aria-live="polite"></div>
+    </section>
+
+    <section class="panel gate" aria-labelledby="gate-title">
+      <h2 id="gate-title">命名空间删除闸门</h2>
+      <ul class="gate-checks">
+        <li id="gate-phase">
+          <span class="gate-icon" aria-hidden="true">•</span>
+          <span class="gate-label">清退流程</span>
+          <span class="gate-value">—</span>
+        </li>
+        <li id="gate-configmaps">
+          <span class="gate-icon" aria-hidden="true">•</span>
+          <span class="gate-label">ConfigMap 已清空</span>
+          <span class="gate-value">—</span>
+        </li>
+        <li id="gate-jobs">
+          <span class="gate-icon" aria-hidden="true">•</span>
+          <span class="gate-label">作业已清空（可信回包）</span>
+          <span class="gate-value">—</span>
+        </li>
+        <li id="gate-extension">
+          <span class="gate-icon" aria-hidden="true">•</span>
+          <span class="gate-label">扩展接口在线</span>
+          <span class="gate-value">—</span>
+        </li>
+      </ul>
+      <div id="namespace-state" class="namespace-state" aria-live="polite">加载中…</div>
+      <button type="button" id="attempt-delete" class="btn btn-ghost btn-wide">
+        尝试删除命名空间（应被阻塞）
+      </button>
+    </section>
+
+    <section class="panel blockers" aria-labelledby="blockers-title">
+      <h2 id="blockers-title">阻塞原因</h2>
+      <ul id="blocker-list" class="blocker-list" aria-live="polite">
+        <li class="blocker blocker-empty">加载中…</li>
+      </ul>
+    </section>
+
+    <section class="panel resources" aria-labelledby="resources-title">
+      <h2 id="resources-title">
+        剩余资源
+        <span id="resource-total" class="count-badge">—</span>
+      </h2>
+      <div class="resource-grid">
+        <article class="resource-card" aria-labelledby="cm-title">
+          <header>
+            <h3 id="cm-title">ConfigMap <span class="count" id="cm-count">—</span></h3>
+            <span class="tag tag-core">内置 API</span>
+          </header>
+          <ul id="cm-list" class="item-list"></ul>
+        </article>
+        <article class="resource-card" aria-labelledby="job-title">
+          <header>
+            <h3 id="job-title">自定义测试作业 <span class="count" id="job-count">—</span></h3>
+            <span class="tag tag-ext">扩展接口</span>
+          </header>
+          <ul id="job-list" class="item-list"></ul>
+        </article>
+      </div>
+    </section>
+
+    <section class="panel observations" aria-labelledby="obs-title">
+      <h2 id="obs-title">最近一次作业列举</h2>
+      <div id="last-observation" class="observation" aria-live="polite">
+        尚未列举
+      </div>
+    </section>
+
+    <section class="panel admission" aria-labelledby="admission-title">
+      <h2 id="admission-title">准入测试（清退期间应拒绝新建）</h2>
+      <form id="admission-form" class="admission-form" autocomplete="off">
+        <label>
+          类型
+          <select name="kind">
+            <option value="ConfigMap">ConfigMap</option>
+            <option value="Job">自定义测试作业</option>
+          </select>
+        </label>
+        <label>
+          名称
+          <input name="name" value="temp-check" pattern="[a-z0-9]([-a-z0-9]*[a-z0-9])?" maxlength="63">
+        </label>
+        <label class="check">
+          <input type="checkbox" name="finalizer"> 带卷清理终结器
+        </label>
+        <button type="submit" class="btn">新建</button>
+      </form>
+      <p id="admission-result" class="admission-result" aria-live="polite"></p>
+    </section>
+
+    <section class="panel log" aria-labelledby="log-title">
+      <h2 id="log-title">事件日志</h2>
+      <ol id="event-log" class="event-log" reversed></ol>
+    </section>
+  </main>
+
+  <div id="toast-region" class="toast-region" aria-live="polite" aria-atomic="false"></div>
+
+  <script src="{{ url_for('static', filename='app.js') }}" defer></script>
+</body>
+</html>

@@ -1,0 +1,23 @@
+services:
+  namespace-drill:
+    build:
+      context: .
+    image: namespace-drill:local
+    container_name: namespace-drill
+    ports:
+      - "8080:5000"
+    environment:
+      DRILL_NAMESPACE: drill-preview
+      # The drill deliberately shares one in-memory control plane, so keep a
+      # single replica; multiple replicas would each simulate their own state.
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/healthz', timeout=2).read()"
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 5s
